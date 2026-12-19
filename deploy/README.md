@@ -4,7 +4,28 @@
 здесь работают ffmpeg, загрузка и нарезка на сервере) и **ffmpeg/ffprobe**. Для ссылок с
 YouTube/VK и т.п. нужен ещё `yt-dlp`.
 
-## Вариант 1. Docker (любой VPS с Docker)
+## Вариант 1. Render (бесплатно, самый простой)
+
+Репозиторий уже готов: **https://github.com/qazwsxed3c/moments-app** (содержит `Dockerfile`
+и `render.yaml`).
+
+1. Зарегистрируйтесь на [render.com](https://render.com) (можно через GitHub).
+2. **New → Blueprint** → подключите репозиторий `qazwsxed3c/moments-app`.
+   Либо **New → Web Service** → выберите этот репозиторий, Dockerfile `./Dockerfile`, порт 8787.
+3. Instance Type: **Free**.
+4. Deploy. Первая сборка идёт 4–8 минут (в образе ставятся ffmpeg и yt-dlp).
+5. Откройте адрес вида `https://moments-app-XXXX.onrender.com` и проверьте
+   `https://<адрес>/api/health` → `{"ok":true,"ffmpeg":true,"ffprobe":true}`.
+
+Ограничения бесплатного тарифа Render:
+- сервис **засыпает** после простоя и будится ~30–60 с по первому запросу;
+- у Free нет постоянного диска: загруженные видео и результаты живут до следующего
+  редеплоя/перезапуска (сам сервис работает);
+- 512 МБ памяти — комфортно для роликов примерно до 30–60 минут.
+
+Если нужно постоянное хранилище — подключите платный Render Disk к каталогу `/app/data`.
+
+## Вариант 2. Docker (любой VPS с Docker)
 
 ```bash
 cd moments-app
