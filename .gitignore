@@ -1,0 +1,7 @@
+data/
+tools/
+node_modules/
+*.log
+_smoke*
+.DS_Store
+Thumbs.db

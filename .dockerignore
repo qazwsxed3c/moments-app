@@ -1,0 +1,7 @@
+data/
+tools/yt-dlp.exe
+tools/yt-dlp.exe.part
+preview/
+node_modules/
+*.log
+_smoke*

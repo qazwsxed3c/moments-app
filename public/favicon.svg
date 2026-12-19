@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1a212e"/>
+      <stop offset="1" stop-color="#141922"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#232b38" stroke-width="2"/>
+  <!-- волна (звук/динамика) -->
+  <g stroke="#4fd1c5" stroke-width="3.4" stroke-linecap="round">
+    <line x1="10" y1="40" x2="10" y2="32"/>
+    <line x1="15.5" y1="40" x2="15.5" y2="24"/>
+    <line x1="21" y1="40" x2="21" y2="20"/>
+    <line x1="26.5" y1="40" x2="26.5" y2="27"/>
+    <line x1="32" y1="40" x2="32" y2="34"/>
+  </g>
+  <!-- ножницы -->
+  <g stroke="#ffb454" stroke-width="3.4" stroke-linecap="round" fill="none">
+    <line x1="38" y1="14" x2="52" y2="30"/>
+    <line x1="52" y1="14" x2="38" y2="30"/>
+  </g>
+  <circle cx="38" cy="12" r="3.6" fill="none" stroke="#ffb454" stroke-width="3"/>
+  <circle cx="52" cy="12" r="3.6" fill="none" stroke="#ffb454" stroke-width="3"/>
+</svg>
