@@ -17,7 +17,7 @@ export function Progress({ value, label }) {
   </div>;
 }
 
-export function Home({ onFile, onUrl, onDemo, pending }) {
+export function Home({ onFile, onUrl, onDemo, pending, projects, onOpen, onRemove }) {
   const file = React.useRef(null);
   const [url, setUrl] = useState('');
   const [drag, setDrag] = useState(false);
@@ -45,8 +45,14 @@ export function Home({ onFile, onUrl, onDemo, pending }) {
       <input id="url-input" type="url" aria-label="Ссылка на видео" placeholder="https://… ссылка на видео из интернета" autoComplete="off" spellCheck={false} value={url} onChange={(e) => setUrl(e.target.value)} />
       <button id="btn-url" type="submit" className="btn btn-ghost" disabled={!url.trim() || pending}>По ссылке</button>
     </form>
-    <p className="dz-sub url-note">Прямые ссылки на видеофайлы или YouTube/VK и другие сайты (через yt-dlp).</p>
+    <p className="dz-sub url-note">Поддерживаются прямые публичные ссылки на видеофайлы. Если ссылка ведёт на страницу, загрузите сам файл.</p>
     <button id="btn-demo" type="button" className="btn btn-primary btn-lg" disabled={pending} onClick={onDemo}>{pending ? 'Создаём демо…' : 'Демо-видео'}</button>
+    {!!projects.length && <section className="card recent-projects" aria-label="Сохранённые проекты"><h2>Сохранённые проекты</h2>
+      <ul>{projects.map((p) => <li key={p.jobId}>
+        <button type="button" className="btn btn-ghost" onClick={() => onOpen(p.jobId)} disabled={pending || !p.meta}>{p.filename}</button>
+        <button type="button" className="btn btn-danger btn-sm" aria-label={`Удалить проект: ${p.filename}`} onClick={() => onRemove(p.jobId)} disabled={pending}>Удалить</button>
+      </li>)}</ul>
+    </section>}
     <p className="disclaimer">Алгоритм оценивает звук и динамику, а не смысл — просмотрите и поправьте границы.</p>
   </div></main>;
 }
@@ -212,23 +218,19 @@ export function Settings({ value, onChange, onAnalyze, progress }) {
 function localDownload(value) {
   return typeof value === 'string' && value.startsWith('/api/download/') ? value : undefined;
 }
-export function Export({ selected, options, onChange, status, onStart, onNew, panelRef }) {
-  const locked = options.format !== 'original';
+export function Export({ selected, options, onChange, status, history, busy, onStart, onNew, panelRef }) {
   return <section className="card export-card"><div className="section-head"><h3>Экспорт</h3>
     <span className="export-summary">Выбрано {selected.length} · суммарно {time(selected.reduce((n, c) => n + c.end - c.start, 0))}</span></div>
     <div className="export-settings">
-      <label className="field">Формат<select id="sel-format" value={options.format} onChange={(e) => onChange({ format: e.target.value, copy: false })}>
+      <label className="field">Формат<select id="sel-format" value={options.format} onChange={(e) => onChange({ format: e.target.value })}>
         <option value="original">Оригинал</option><option value="vertical">Вертикаль 9:16</option><option value="square">Квадрат 1:1</option>
       </select></label>
       <label className="field">Качество<select value={options.quality} onChange={(e) => onChange({ quality: e.target.value })}>
         <option value="fast">Быстрее</option><option value="balanced">Сбалансированно</option><option value="best">Лучше</option>
       </select></label>
-      <div className="copy-field"><label className={'checkbox-label' + (locked ? ' disabled' : '')}>
-        <input type="checkbox" checked={options.copy} disabled={locked} onChange={(e) => onChange({ copy: e.target.checked })} />
-        <span>Быстрая нарезка без перекодирования</span></label>
-        {locked && <p className="hint">Доступно только для формата «Оригинал»</p>}</div>
     </div>
-    <button id="btn-export" className="btn btn-primary btn-lg" disabled={!selected.length || status?.running} onClick={onStart}>Вырезать и скачать</button>
+    <p className="hint">Клипы сохраняются с точными границами. Каждый экспорт хранится отдельно.</p>
+    <button id="btn-export" className="btn btn-primary btn-lg" disabled={!selected.length || busy || status?.running} onClick={onStart}>Вырезать и скачать</button>
     {status && <div className="export-panel" ref={panelRef}>
       <Progress value={status.percent} label="Экспорт клипов" /><p className="export-progress-text">{status.text}</p>
       {status.result && <><div className="export-files">
@@ -243,6 +245,15 @@ export function Export({ selected, options, onChange, status, onStart, onNew, pa
         <button className="btn btn-ghost" onClick={onNew}>Новый проект</button>
       </div></>}
     </div>}
+    {!!history.length && <details className="exports-history"><summary>История экспорта ({history.length})</summary>
+      <ul>{history.map((item) => <li key={item.exportId}>
+        <strong>{new Date(item.createdAt).toLocaleString('ru-RU')} · {item.format === 'vertical' ? '9:16' : item.format === 'square' ? '1:1' : 'Оригинал'}</strong>
+        <div className="history-links">
+          {item.zip && <a className="btn btn-ghost btn-sm" href={localDownload(item.zip.url)} download={item.zip.name}>ZIP</a>}
+          {item.files.map((file, i) => <a className="btn btn-ghost btn-sm" key={file.name} href={localDownload(file.url)} download={file.name}>MP4 №{i + 1}</a>)}
+        </div>
+      </li>)}</ul>
+    </details>}
   </section>;
 }
 

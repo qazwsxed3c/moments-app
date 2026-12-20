@@ -5,7 +5,19 @@ import { clamp, time, Home, UploadScreen, Header, Timeline, Settings, Candidates
 
 const preferenceKey = 'moments.settings.v1';
 const defaults = { clipLength: 15, count: 3, focus: 'balanced' };
-const exportDefaults = { format: 'original', quality: 'fast', copy: false };
+const exportDefaults = { format: 'original', quality: 'fast' };
+const activeProjectKey = 'moments.active.v1';
+const projectKey = (id) => 'moments.project.v1.' + id;
+const getLocal = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+const putLocal = (key, value) => {
+  try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch {}
+};
+function readProject(id) {
+  try { return JSON.parse(getLocal(projectKey(id))) || {}; } catch { return {}; }
+}
+function fromAnalysis(analysis) {
+  return (analysis?.candidates || []).map((c, i) => ({ ...c, id: 'auto-' + i, selected: true, title: '' }));
+}
 const stageText = { audio: 'Анализируем звук…', scenes: 'Ищем смены сцен…', score: 'Подбираем фрагменты…' };
 const halfHour = 30 * 60 * 1000;
 
@@ -22,6 +34,9 @@ function loadSettings() {
 
 function App() {
   const [job, setJob] = useState(null);
+  const [projects, setProjects] = useState([]);
+  const [restoring, setRestoring] = useState(() => !!getLocal(activeProjectKey));
+  const [history, setHistory] = useState([]);
   const [incoming, setIncoming] = useState(null);
   const [demo, setDemo] = useState(false);
   const [settings, setSettings] = useState(loadSettings);
@@ -60,6 +75,76 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    refreshProjects();
+    const id = getLocal(activeProjectKey);
+    if (id) openProject(id);
+  }, []);
+
+  useEffect(() => {
+    if (!job) return;
+    putLocal(activeProjectKey, job.jobId);
+    putLocal(projectKey(job.jobId), JSON.stringify({ candidates, activeId, outputOptions, analysisId: analysis?.runId }));
+  }, [job, candidates, activeId, outputOptions, analysis]);
+
+  async function refreshProjects() {
+    try { setProjects(await api('/api/jobs')); } catch { /* The next visit can retry. */ }
+  }
+
+  async function openProject(id) {
+    const signal = begin('open');
+    if (!signal) return;
+    setRestoring(true);
+    try {
+      const data = await api(jobPath(id), { signal });
+      if (!data.meta) throw new Error(data.error || 'Видео ещё не готово');
+      const saved = readProject(id);
+      setJob(data);
+      putLocal(activeProjectKey, id);
+      setAnalysis(data.analysis || null);
+      const restored = Array.isArray(saved.candidates) ? saved.candidates : [];
+      const outputMatches = (saved.analysisId || null) === (data.analysis?.runId || null);
+      const list = Array.isArray(saved.candidates) && outputMatches ? restored :
+        [...fromAnalysis(data.analysis), ...restored.filter((c) => c.manual)];
+      setCandidates(list);
+      setActiveId(saved.activeId || null);
+      setOutputOptions({ ...exportDefaults, ...saved.outputOptions });
+      manualCounter.current = Math.max(0, ...list.filter((c) => c.manual).map((c) => Number(c.id.slice(7)) || 0));
+      setHistory((data.exports || []).filter((x) => x.status === 'done'));
+      if (data.status === 'analyzing') {
+        resumeAnalysis(id, list.filter((c) => c.manual));
+      }
+      const runningExport = (data.exports || []).find((x) => x.status === 'running');
+      if (runningExport) {
+        const exportSignal = begin('export');
+        if (exportSignal) {
+          setOutput({ running: true, percent: 0, text: 'Продолжаем экспорт…' });
+          finishExport(id, runningExport.exportId, exportSignal).catch((e) => {
+            if (!exportSignal.aborted) {
+              setOutput({ percent: 0, text: e.message });
+              toast('Не удалось продолжить экспорт: ' + e.message, true);
+            }
+          }).finally(() => finish('export', exportSignal));
+        }
+      }
+    } catch (e) {
+      if (!signal.aborted) {
+        if (e.status === 404) putLocal(activeProjectKey, null);
+        toast('Не удалось открыть проект: ' + e.message, true);
+      }
+    } finally { setRestoring(false); finish('open', signal); }
+  }
+
+  async function removeProject(id) {
+    if (!window.confirm('Удалить проект, исходное видео и все экспорты?')) return;
+    try {
+      await api(jobPath(id), { method: 'DELETE' });
+      putLocal(projectKey(id), null);
+      refreshProjects();
+      toast('Проект удалён');
+    } catch (e) { toast('Не удалось удалить проект: ' + e.message, true); }
+  }
+
   function toast(message, error = false) {
     const id = ++seq.current;
     setToasts((old) => [...old, { id, message, error }]);
@@ -84,12 +169,15 @@ function App() {
     player.current?.pause();
     stopAt.current = null;
     manualCounter.current = 0;
+    putLocal(activeProjectKey, null);
+    setHistory([]); setOutputOptions(exportDefaults); refreshProjects();
     setJob(null); setIncoming(null); setDemo(false); setAnalysis(null); setProgress(null);
     setCandidates([]); setActiveId(null); setManual(null); setOutput(null); setCurrent(0); setMediaDuration(0); setDeleting(false);
   }
   function openJob(data) {
     if (!data?.jobId) throw new Error('Сервер не вернул номер проекта');
     setJob(data);
+    putLocal(activeProjectKey, data.jobId);
   }
   async function importVideo(kind, value) {
     const signal = begin('import');
@@ -130,20 +218,7 @@ function App() {
     setProgress({ percent: 0, text: 'Анализируем видео…' });
     try {
       await api(path + '/analyze', { method: 'POST', signal, body: { ...settings, clipLength } });
-      setCandidates([]); setAnalysis(null);
-      const data = await poll(path, { interval: 1200, timeout: halfHour, signal,
-        done: (j) => j.status === 'ready' && !!j.analysis,
-        onUpdate: (j) => {
-          if (!j.progress) return;
-          const p = j.progress;
-          setProgress({ percent: clamp(Math.round(Number(p.percent) || 0), 0, 100),
-            text: p.message || stageText[p.stage || p.step] || 'Анализируем видео…' });
-        },
-      });
-      const found = (data.analysis.candidates || []).map((c, i) => ({ ...c, id: 'auto-' + i, selected: true, title: '' }));
-      setAnalysis(data.analysis); setCandidates(found); setActiveId(found[0]?.id ?? null);
-      toast(found.length ? `Найдено моментов: ${found.length}` : 'Ярких моментов не найдено — добавьте свой вручную');
-      candidatesSection.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      await finishAnalysis(job.jobId, signal, candidates.filter((c) => c.manual));
     } catch (e) {
       if (!signal.aborted) {
         if (e.status === 404) reset();
@@ -153,6 +228,37 @@ function App() {
       if (!signal.aborted) setProgress(null);
       finish('analysis', signal);
     }
+  }
+
+  async function finishAnalysis(id, signal, manualClips) {
+    const data = await poll(jobPath(id), { interval: 1200, timeout: halfHour, signal,
+      done: (j) => j.status === 'ready' && !!j.analysis,
+      onUpdate: (j) => {
+        if (!j.progress || signal.aborted) return;
+        const p = j.progress;
+        setProgress({ percent: clamp(Math.round(Number(p.percent) || 0), 0, 100),
+          text: p.message || stageText[p.stage || p.step] || 'Анализируем видео…' });
+      },
+    });
+    if (signal.aborted) return;
+    const found = fromAnalysis(data.analysis);
+    setAnalysis(data.analysis);
+    setCandidates([...found, ...manualClips]);
+    setActiveId(found[0]?.id ?? manualClips[0]?.id ?? null);
+    toast(found.length ? `Найдено моментов: ${found.length}` : 'Ярких моментов не найдено — добавьте свой вручную');
+    candidatesSection.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function resumeAnalysis(id, manualClips) {
+    const signal = begin('analysis');
+    if (!signal) return;
+    setProgress({ percent: 0, text: 'Продолжаем анализ…' });
+    finishAnalysis(id, signal, manualClips).catch((e) => {
+      if (!signal.aborted) toast('Не удалось продолжить анализ: ' + e.message, true);
+    }).finally(() => {
+      if (!signal.aborted) setProgress(null);
+      finish('analysis', signal);
+    });
   }
 
   function seek(t) {
@@ -200,7 +306,7 @@ function App() {
     if (!Number.isFinite(start) || !Number.isFinite(end)) return 'Введите начало и конец фрагмента';
     start = clamp(start, 0, duration || Infinity);
     end = clamp(end, 0, duration || Infinity);
-    if (end - start < .5) return 'Конец должен быть как минимум на 0,5 секунды позже начала';
+    if (end - start < .5 - 1e-8) return 'Конец должен быть как минимум на 0,5 секунды позже начала';
     const number = ++manualCounter.current;
     setCandidates((old) => [...old, { id: 'manual-' + number, start, end, title: title || 'Мой момент ' + number,
       scorePct: 100, selected: true, manual: true, reasons: ['вручную'] }]);
@@ -221,6 +327,7 @@ function App() {
 
   async function exportClips() {
     if (!selected.length) return;
+    if (selected.length > 20) { toast('Выберите не больше 20 клипов за один экспорт', true); return; }
     const signal = begin('export');
     if (!signal) return;
     const path = jobPath(job.jobId) + '/export';
@@ -229,20 +336,9 @@ function App() {
       const { exportId } = await api(path, { method: 'POST', signal, body: {
         clips: selected.map((c, i) => ({ start: c.start, end: c.end, title: c.title.trim() || 'Момент ' + (i + 1) })),
         format: outputOptions.format, quality: outputOptions.quality,
-        mode: outputOptions.format === 'original' && outputOptions.copy ? 'copy' : 'encode',
+
       } });
-      const result = await poll(path + '/' + encodeURIComponent(exportId), {
-        signal, interval: 1500, timeout: halfHour, done: (r) => r.status === 'done',
-        onUpdate: ({ progress: p }) => {
-          if (!p) return;
-          const total = Number(p.total) || 0, done = Number(p.done) || 0;
-          setOutput({ running: true, percent: total ? clamp(Math.round(done / total * 100), 0, 100) : 0,
-            text: [p.message, total ? `${done} из ${total}` : ''].filter(Boolean).join(' · ') });
-        },
-      });
-      setOutput({ percent: 100, text: 'Готово', result });
-      toast('Экспорт завершён — файлы готовы к скачиванию');
-      exportPanel.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      await finishExport(job.jobId, exportId, signal);
     } catch (e) {
       if (!signal.aborted) {
         if (e.status === 404) reset();
@@ -252,13 +348,36 @@ function App() {
     } finally { finish('export', signal); }
   }
 
+  async function finishExport(id, exportId, signal) {
+    const result = await poll(jobPath(id) + '/export/' + encodeURIComponent(exportId), {
+      signal, interval: 1500, timeout: halfHour, done: (r) => r.status === 'done',
+      onUpdate: ({ progress: p }) => {
+        if (!p || signal.aborted) return;
+        const total = Number(p.total) || 0, done = Number(p.done) || 0;
+        setOutput({ running: true, percent: total ? clamp(Math.round(done / total * 100), 0, 100) : 0,
+          text: [p.message, total ? `${done} из ${total}` : ''].filter(Boolean).join(' · ') });
+      },
+    });
+    if (signal.aborted) return;
+    setOutput({ percent: 100, text: 'Готово', result });
+    setHistory((old) => [result, ...old.filter((x) => x.exportId !== result.exportId)]);
+    toast('Экспорт завершён — файлы готовы к скачиванию');
+    exportPanel.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
   async function deleteJob(explicit) {
-    if (!window.confirm(explicit ? 'Удалить проект и видео с сервера?' : 'Перейти к другому видео? Текущий проект будет удалён с сервера.')) return;
+    if (!explicit) {
+      if (progress || output?.running) { toast('Дождитесь окончания обработки', true); return; }
+      reset();
+      return;
+    }
+    if (!window.confirm('Удалить проект, исходное видео и все экспорты?')) return;
     const signal = begin('delete');
     if (!signal) return;
     setDeleting(true);
     try {
       await api(jobPath(job.jobId), { method: 'DELETE', signal });
+      putLocal(projectKey(job.jobId), null);
       reset();
       if (explicit) toast('Проект удалён');
     } catch (e) {
@@ -280,7 +399,8 @@ function App() {
           <section className="card player-card">
             <video ref={player} id="player" src={'/media/' + encodeURIComponent(job.jobId)} controls playsInline preload="metadata"
               onLoadedMetadata={(e) => setMediaDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
-              onTimeUpdate={updateTime} />
+              onTimeUpdate={updateTime}
+              onError={() => toast('Браузер не воспроизводит это видео. Попробуйте MP4 с H.264 или экспортируйте клип.', true)} />
             <div className="player-tools"><span className="player-time">{time(current)} / {time(mediaDuration || duration)}</span>
               <button className="btn btn-ghost btn-sm" disabled={!!progress} onClick={() => openManual('start')}>Задать начало</button>
               <button className="btn btn-ghost btn-sm" disabled={!!progress} onClick={() => openManual('end')}>Задать конец</button>
@@ -297,9 +417,9 @@ function App() {
         activeId={activeClip?.id} onSelect={selectClip}
         onRemove={(id) => { setCandidates((old) => old.filter((c) => c.id !== id)); toast('Момент удалён из списка'); }} />
       <Export selected={selected} options={outputOptions} onChange={(patch) => setOutputOptions((old) => ({ ...old, ...patch }))}
-        status={output} onStart={exportClips} onNew={reset} panelRef={exportPanel} />
-    </main> : incoming ? <UploadScreen progress={incoming.percent} title={incoming.title} /> :
-      <Home pending={demo} onFile={(f) => importVideo('file', f)} onUrl={(u) => importVideo('url', u)} onDemo={() => importVideo('demo')} />}
+        status={output} history={history} busy={!!progress} onStart={exportClips} onNew={reset} panelRef={exportPanel} />
+    </main> : restoring ? <main className="screen"><p role="status">Открываем проект…</p></main> : incoming ? <UploadScreen progress={incoming.percent} title={incoming.title} /> :
+      <Home pending={demo} projects={projects} onOpen={openProject} onRemove={removeProject} onFile={(f) => importVideo('file', f)} onUrl={(u) => importVideo('url', u)} onDemo={() => importVideo('demo')} />}
     {manual && <Manual initial={manual} onClose={() => setManual(null)} onAdd={addManual} />}
     <div className="toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className={'toast ' + (t.error ? 'toast-error' : 'toast-info')}>{t.message}</div>)}</div>
   </>;

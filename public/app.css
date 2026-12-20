@@ -375,3 +375,15 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .cand-card.cand-active { box-shadow: inset 0 0 0 1px var(--accent2); }
 .cand-trim[aria-pressed="true"] { color: #b7fff5; border-color: var(--accent2); }
 .cand-actions { flex-wrap: wrap; }
+
+.recent-projects { width: 100%; max-width: 720px; text-align: left; }
+.recent-projects h2 { font-size: 16px; margin: 0 0 10px; }
+.recent-projects ul, .exports-history ul { list-style: none; padding: 0; margin: 0; }
+.recent-projects li, .exports-history li {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 8px 0; border-top: 1px solid var(--line);
+}
+.recent-projects li > button:first-child { overflow-wrap: anywhere; max-width: 100%; white-space: normal; text-align: left; }
+.exports-history { margin-top: 18px; color: var(--muted); }
+.exports-history summary { cursor: pointer; margin-bottom: 8px; }
+.history-links { display: flex; gap: 6px; flex-wrap: wrap; }

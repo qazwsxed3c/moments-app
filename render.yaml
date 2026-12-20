@@ -4,9 +4,7 @@ services:
     runtime: docker
     plan: free
     healthCheckPath: /api/health
-    autoDeploy: true
+    autoDeploy: false
     envVars:
-      - key: NODE_ENV
-        value: production
-      - key: PORT
-        value: 8787
+      - key: MOMENTS_ACCESS_TOKEN
+        sync: false
