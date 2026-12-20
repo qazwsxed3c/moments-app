@@ -157,6 +157,13 @@ async function main() {
   const vm = await probeVideo(files2[0].path);
   assert.equal(vm.width, 1080, 'vertical: ширина 1080');
   assert.equal(vm.height, 1920, 'vertical: высота 1920');
+  const ar = await runFile(tools.ffprobe, ['-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'stream=sample_aspect_ratio,display_aspect_ratio', '-of', 'json',
+    path.relative(tmp, files2[0].path)], { cwd: tmp, timeoutMs: 30000 });
+  assert.equal(ar.code, 0, 'vertical: ffprobe aspect ratio: ' + readErr(ar));
+  const [aspect] = JSON.parse(fs.readFileSync(ar.stdoutPath, 'utf8')).streams;
+  assert.equal(aspect.sample_aspect_ratio, '1:1', 'vertical: квадратные пиксели');
+  assert.equal(aspect.display_aspect_ratio, '9:16', 'vertical: пропорции без округления SAR');
   console.log('  [4/5] exportClips OK:', all.map((f) => `${f.name} (${f.size} б, ${f.duration.toFixed(2)}с)`).join('; '));
 
   // 5. zipFiles + мини-ридер.

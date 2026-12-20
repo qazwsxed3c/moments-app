@@ -12,7 +12,7 @@ ENV NODE_ENV=production
 ENV PORT=8787
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg ca-certificates curl \
+    ffmpeg ca-certificates curl fonts-dejavu-core \
   && rm -rf /var/lib/apt/lists/*
 
 # yt-dlp (для ссылок на YouTube/VK и т.д.)
