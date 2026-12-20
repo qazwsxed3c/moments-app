@@ -1,0 +1,308 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { api, jobPath, poll, upload } from './api.js';
+import { clamp, time, Home, UploadScreen, Header, Timeline, Settings, Candidates, Export, Manual } from './view.jsx';
+
+const preferenceKey = 'moments.settings.v1';
+const defaults = { clipLength: 15, count: 3, focus: 'balanced' };
+const exportDefaults = { format: 'original', quality: 'fast', copy: false };
+const stageText = { audio: 'Анализируем звук…', scenes: 'Ищем смены сцен…', score: 'Подбираем фрагменты…' };
+const halfHour = 30 * 60 * 1000;
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(preferenceKey)) || {};
+    return {
+      clipLength: Number(s.clipLength) >= 1 && Number(s.clipLength) <= 86400 ? s.clipLength : defaults.clipLength,
+      count: Number.isInteger(s.count) && s.count >= 1 && s.count <= 8 ? s.count : defaults.count,
+      focus: ['balanced', 'audio', 'scenes'].includes(s.focus) ? s.focus : defaults.focus,
+    };
+  } catch { return defaults; }
+}
+
+function App() {
+  const [job, setJob] = useState(null);
+  const [incoming, setIncoming] = useState(null);
+  const [demo, setDemo] = useState(false);
+  const [settings, setSettings] = useState(loadSettings);
+  const [analysis, setAnalysis] = useState(null);
+  const [progress, setProgress] = useState(null);
+  const [candidates, setCandidates] = useState([]);
+  const [activeId, setActiveId] = useState(null);
+  const [manual, setManual] = useState(null);
+  const [output, setOutput] = useState(null);
+  const [outputOptions, setOutputOptions] = useState(exportDefaults);
+  const [current, setCurrent] = useState(0);
+  const [mediaDuration, setMediaDuration] = useState(0);
+  const [deleting, setDeleting] = useState(false);
+  const [toasts, setToasts] = useState([]);
+
+  const player = useRef(null), stopAt = useRef(null), manualCounter = useRef(0);
+  const runs = useRef({}), toastTimers = useRef(new Set()), seq = useRef(0);
+  const candidatesSection = useRef(null), exportPanel = useRef(null), timelineSection = useRef(null);
+  const duration = analysis?.duration || job?.meta?.duration || mediaDuration;
+  const selected = candidates.filter((c) => c.selected);
+  const activeClip = candidates.find((c) => c.id === activeId) ?? candidates[0];
+
+  useEffect(() => {
+    try { localStorage.setItem(preferenceKey, JSON.stringify({ ...settings, clipLength: Number(settings.clipLength) })); } catch {}
+  }, [settings]);
+
+  useEffect(() => {
+    const prevent = (e) => e.preventDefault();
+    window.addEventListener('dragover', prevent);
+    window.addEventListener('drop', prevent);
+    return () => {
+      window.removeEventListener('dragover', prevent);
+      window.removeEventListener('drop', prevent);
+      Object.values(runs.current).forEach((c) => c.abort());
+      toastTimers.current.forEach(clearTimeout);
+    };
+  }, []);
+
+  function toast(message, error = false) {
+    const id = ++seq.current;
+    setToasts((old) => [...old, { id, message, error }]);
+    const timer = setTimeout(() => {
+      setToasts((old) => old.filter((t) => t.id !== id));
+      toastTimers.current.delete(timer);
+    }, 4800);
+    toastTimers.current.add(timer);
+  }
+  function begin(name) {
+    if (runs.current[name]) return null;
+    const controller = new AbortController();
+    runs.current[name] = controller;
+    return controller.signal;
+  }
+  function finish(name, signal) {
+    if (runs.current[name]?.signal === signal) delete runs.current[name];
+  }
+  function reset() {
+    Object.values(runs.current).forEach((c) => c.abort());
+    runs.current = {};
+    player.current?.pause();
+    stopAt.current = null;
+    manualCounter.current = 0;
+    setJob(null); setIncoming(null); setDemo(false); setAnalysis(null); setProgress(null);
+    setCandidates([]); setActiveId(null); setManual(null); setOutput(null); setCurrent(0); setMediaDuration(0); setDeleting(false);
+  }
+  function openJob(data) {
+    if (!data?.jobId) throw new Error('Сервер не вернул номер проекта');
+    setJob(data);
+  }
+  async function importVideo(kind, value) {
+    const signal = begin('import');
+    if (!signal) return;
+    if (kind === 'demo') setDemo(true);
+    else setIncoming({ percent: 0, title: kind === 'file' ? `Загружаем «${value.name}»…` : 'Скачиваем видео по ссылке…' });
+    const onProgress = (percent) => {
+      if (!signal.aborted) setIncoming((old) => old && { ...old, percent });
+    };
+    try {
+      let result;
+      if (kind === 'file') result = await upload(value, onProgress);
+      else if (kind === 'demo') result = await api('/api/demo', { method: 'POST', signal });
+      else {
+        const { jobId } = await api('/api/url', { method: 'POST', body: { url: value }, signal });
+        result = await poll(jobPath(jobId), { interval: 1000, timeout: halfHour, signal,
+          done: (data) => !!data.meta,
+          onUpdate: (data) => onProgress(clamp(Math.round(Number(data.progress?.percent) || 0), 0, 99)),
+        });
+      }
+      if (!signal.aborted) openJob(result);
+    } catch (e) {
+      if (!signal.aborted) toast((kind === 'demo' ? 'Не удалось создать демо-видео: ' : 'Не удалось загрузить видео: ') + e.message, true);
+    } finally {
+      if (!signal.aborted) { setIncoming(null); setDemo(false); }
+      finish('import', signal);
+    }
+  }
+
+  async function analyze() {
+    const clipLength = Number(settings.clipLength);
+    if (!Number.isFinite(clipLength) || clipLength < 1 || clipLength > 86400) {
+      toast('Длина клипа — число от 1 до 86400 секунд', true); return;
+    }
+    const signal = begin('analysis');
+    if (!signal) return;
+    const path = jobPath(job.jobId);
+    setProgress({ percent: 0, text: 'Анализируем видео…' });
+    try {
+      await api(path + '/analyze', { method: 'POST', signal, body: { ...settings, clipLength } });
+      setCandidates([]); setAnalysis(null);
+      const data = await poll(path, { interval: 1200, timeout: halfHour, signal,
+        done: (j) => j.status === 'ready' && !!j.analysis,
+        onUpdate: (j) => {
+          if (!j.progress) return;
+          const p = j.progress;
+          setProgress({ percent: clamp(Math.round(Number(p.percent) || 0), 0, 100),
+            text: p.message || stageText[p.stage || p.step] || 'Анализируем видео…' });
+        },
+      });
+      const found = (data.analysis.candidates || []).map((c, i) => ({ ...c, id: 'auto-' + i, selected: true, title: '' }));
+      setAnalysis(data.analysis); setCandidates(found); setActiveId(found[0]?.id ?? null);
+      toast(found.length ? `Найдено моментов: ${found.length}` : 'Ярких моментов не найдено — добавьте свой вручную');
+      candidatesSection.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) {
+      if (!signal.aborted) {
+        if (e.status === 404) reset();
+        toast('Не удалось завершить анализ: ' + e.message, true);
+      }
+    } finally {
+      if (!signal.aborted) setProgress(null);
+      finish('analysis', signal);
+    }
+  }
+
+  function seek(t) {
+    const el = player.current;
+    if (!el) return;
+    try { el.currentTime = clamp(t, 0, duration || Infinity); setCurrent(el.currentTime); } catch {}
+  }
+  function updateTime(e) {
+    const el = e.currentTarget;
+    if (stopAt.current !== null && el.currentTime >= stopAt.current) {
+      const end = stopAt.current;
+      stopAt.current = null;
+      el.pause();
+      el.currentTime = end;
+    }
+    setCurrent(el.currentTime);
+  }
+  function selectClip(c, scroll = false) {
+    setActiveId(c.id);
+    stopAt.current = null;
+    player.current?.pause();
+    seek(c.start);
+    if (scroll) timelineSection.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function trimClip(id, edge, value) {
+    // The handles already clamp against the unchanged opposite edge.
+    setCandidates((old) => old.map((c) => c.id === id ? { ...c, [edge]: value } : c));
+    stopAt.current = null;
+    player.current?.pause();
+    seek(value);
+  }
+  function preview(c) {
+    setActiveId(c.id);
+    seek(c.start);
+    stopAt.current = c.end;
+    player.current?.play().catch(() => { stopAt.current = null; });
+  }
+  function openManual(which) {
+    const t = player.current?.currentTime || 0;
+    const end = which === 'end' ? t : Math.min(duration || t + 15, t + 15);
+    const start = which === 'end' || end <= t ? Math.max(0, end - 15) : t;
+    setManual({ start, end });
+  }
+  function addManual(start, end, title) {
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return 'Введите начало и конец фрагмента';
+    start = clamp(start, 0, duration || Infinity);
+    end = clamp(end, 0, duration || Infinity);
+    if (end - start < .5) return 'Конец должен быть как минимум на 0,5 секунды позже начала';
+    const number = ++manualCounter.current;
+    setCandidates((old) => [...old, { id: 'manual-' + number, start, end, title: title || 'Мой момент ' + number,
+      scorePct: 100, selected: true, manual: true, reasons: ['вручную'] }]);
+    setActiveId('manual-' + number);
+    setManual(null); toast('Момент добавлен в список');
+  }
+  function edit(id, patch) {
+    setCandidates((old) => old.map((c) => {
+      if (c.id !== id) return c;
+      if (patch.start === undefined && patch.end === undefined) return { ...c, ...patch };
+      const limit = duration || Infinity;
+      const span = Math.min(.5, limit);
+      const start = patch.start === undefined ? c.start : clamp(patch.start, 0, limit - span);
+      const end = clamp(patch.end ?? c.end, start + span, limit);
+      return { ...c, ...patch, start, end };
+    }));
+  }
+
+  async function exportClips() {
+    if (!selected.length) return;
+    const signal = begin('export');
+    if (!signal) return;
+    const path = jobPath(job.jobId) + '/export';
+    setOutput({ running: true, percent: 0, text: 'Отправляем на экспорт…' });
+    try {
+      const { exportId } = await api(path, { method: 'POST', signal, body: {
+        clips: selected.map((c, i) => ({ start: c.start, end: c.end, title: c.title.trim() || 'Момент ' + (i + 1) })),
+        format: outputOptions.format, quality: outputOptions.quality,
+        mode: outputOptions.format === 'original' && outputOptions.copy ? 'copy' : 'encode',
+      } });
+      const result = await poll(path + '/' + encodeURIComponent(exportId), {
+        signal, interval: 1500, timeout: halfHour, done: (r) => r.status === 'done',
+        onUpdate: ({ progress: p }) => {
+          if (!p) return;
+          const total = Number(p.total) || 0, done = Number(p.done) || 0;
+          setOutput({ running: true, percent: total ? clamp(Math.round(done / total * 100), 0, 100) : 0,
+            text: [p.message, total ? `${done} из ${total}` : ''].filter(Boolean).join(' · ') });
+        },
+      });
+      setOutput({ percent: 100, text: 'Готово', result });
+      toast('Экспорт завершён — файлы готовы к скачиванию');
+      exportPanel.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } catch (e) {
+      if (!signal.aborted) {
+        if (e.status === 404) reset();
+        else setOutput({ percent: 0, text: e.message });
+        toast('Не удалось завершить экспорт: ' + e.message, true);
+      }
+    } finally { finish('export', signal); }
+  }
+
+  async function deleteJob(explicit) {
+    if (!window.confirm(explicit ? 'Удалить проект и видео с сервера?' : 'Перейти к другому видео? Текущий проект будет удалён с сервера.')) return;
+    const signal = begin('delete');
+    if (!signal) return;
+    setDeleting(true);
+    try {
+      await api(jobPath(job.jobId), { method: 'DELETE', signal });
+      reset();
+      if (explicit) toast('Проект удалён');
+    } catch (e) {
+      if (!signal.aborted) {
+        if (e.status === 404) reset();
+        else toast('Не удалось удалить проект: ' + e.message, true);
+      }
+    } finally {
+      if (!signal.aborted) setDeleting(false);
+      finish('delete', signal);
+    }
+  }
+
+  return <>
+    {job ? <main className="screen" id="screen-workspace">
+      <Header job={job} onDelete={deleteJob} deleting={deleting} />
+      <div className="ws-grid">
+        <div className="ws-main">
+          <section className="card player-card">
+            <video ref={player} id="player" src={'/media/' + encodeURIComponent(job.jobId)} controls playsInline preload="metadata"
+              onLoadedMetadata={(e) => setMediaDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
+              onTimeUpdate={updateTime} />
+            <div className="player-tools"><span className="player-time">{time(current)} / {time(mediaDuration || duration)}</span>
+              <button className="btn btn-ghost btn-sm" disabled={!!progress} onClick={() => openManual('start')}>Задать начало</button>
+              <button className="btn btn-ghost btn-sm" disabled={!!progress} onClick={() => openManual('end')}>Задать конец</button>
+            </div>
+          </section>
+          <Timeline duration={duration} analysis={analysis} candidates={candidates} current={current} active={activeClip}
+            sectionRef={timelineSection} onSelect={selectClip} onTrim={trimClip} onPreview={preview}
+            onSeek={(t) => { stopAt.current = null; seek(t); }} />
+        </div>
+        <Settings value={settings} onChange={(patch) => setSettings((old) => ({ ...old, ...patch }))} progress={progress} onAnalyze={analyze} />
+      </div>
+      <Candidates list={candidates} busy={!!progress} analyzed={!!analysis} sectionRef={candidatesSection}
+        jobId={job.jobId} duration={duration} onManual={openManual} onEdit={edit} onPlay={preview}
+        activeId={activeClip?.id} onSelect={selectClip}
+        onRemove={(id) => { setCandidates((old) => old.filter((c) => c.id !== id)); toast('Момент удалён из списка'); }} />
+      <Export selected={selected} options={outputOptions} onChange={(patch) => setOutputOptions((old) => ({ ...old, ...patch }))}
+        status={output} onStart={exportClips} onNew={reset} panelRef={exportPanel} />
+    </main> : incoming ? <UploadScreen progress={incoming.percent} title={incoming.title} /> :
+      <Home pending={demo} onFile={(f) => importVideo('file', f)} onUrl={(u) => importVideo('url', u)} onDemo={() => importVideo('demo')} />}
+    {manual && <Manual initial={manual} onClose={() => setManual(null)} onAdd={addManual} />}
+    <div className="toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className={'toast ' + (t.error ? 'toast-error' : 'toast-info')}>{t.message}</div>)}</div>
+  </>;
+}
+
+createRoot(document.getElementById('root')).render(<App />);

@@ -5,3 +5,5 @@ preview/
 node_modules/
 *.log
 _smoke*
+
+public/assets/

@@ -5,8 +5,20 @@
   "type": "module",
   "description": "Лучшие моменты — локальное приложение для нарезки ярких фрагментов видео (звук + смены сцен + экспорт клипов)",
   "scripts": {
+    "build": "esbuild src/app.jsx --bundle --minify --define:process.env.NODE_ENV=\\\"production\\\" --outfile=public/assets/app.js",
+    "prestart": "npm run build",
     "start": "node server.mjs",
     "demo": "node demo/make-demo.mjs",
-    "test": "node test/highlight.test.mjs && node test/pipeline.test.mjs"
+    "test": "node --test test/trim.test.mjs && node test/highlight.test.mjs && node test/pipeline.test.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

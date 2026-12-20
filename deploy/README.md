@@ -54,7 +54,15 @@ sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install -y nodejs
 ```
 
-Скопируйте папку `moments-app` на сервер и запустите под systemd:
+Скопируйте папку `moments-app` на сервер и соберите интерфейс. Повторите сборку после обновления кода:
+
+```bash
+cd /opt/moments-app
+npm ci --include=dev
+npm run build
+```
+
+Затем запустите приложение под systemd:
 
 ```ini
 # /etc/systemd/system/moments.service

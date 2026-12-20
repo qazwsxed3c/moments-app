@@ -7,16 +7,23 @@ if "%PORT%"=="" set "PORT=8787"
 set "EXTRA="
 if not "%~2"=="" set "EXTRA=%~2 %~3"
 
-where node >nul 2>nul
-if %errorlevel%==0 (
-  set "NODE=node"
-) else (
-  set "NODE=%USERPROFILE%\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
+where npm >nul 2>nul
+if errorlevel 1 (
+  echo Install Node.js 22 or newer and npm from nodejs.org, then run this file again.
+  pause
+  exit /b 1
 )
+
+if not exist "node_modules\.bin\esbuild.cmd" (
+  call npm ci --include=dev
+  if errorlevel 1 exit /b 1
+)
+call npm run build
+if errorlevel 1 exit /b 1
 
 if not exist "demo\demo.mp4" (
   echo Generating demo video...
-  %NODE% demo\make-demo.mjs
+  node demo\make-demo.mjs
 )
 
 echo.
@@ -26,7 +33,7 @@ echo   Stop: Ctrl+C
 echo.
 
 start "" cmd /c "timeout /t 1 >nul & start "" http://127.0.0.1:%PORT%/"
-%NODE% server.mjs --port %PORT% %EXTRA%
+node server.mjs --port %PORT% %EXTRA%
 if errorlevel 1 (
   echo.
   echo Failed to start. Install Node.js from nodejs.org or check the error above.

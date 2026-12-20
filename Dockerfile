@@ -1,3 +1,10 @@
+FROM node:22-slim AS frontend
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev
+COPY src ./src
+RUN npm run build
+
 # «Лучшие моменты» — production-образ
 FROM node:22-slim
 
@@ -17,6 +24,7 @@ WORKDIR /app
 COPY package.json server.mjs ./
 COPY lib ./lib
 COPY public ./public
+COPY --from=frontend /app/public/assets ./public/assets
 COPY demo ./demo
 COPY test ./test
 COPY README.md ./
