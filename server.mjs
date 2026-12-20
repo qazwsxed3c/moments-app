@@ -320,7 +320,8 @@ async function handleAnalyze(req, res, job) {
   } catch (e) {
     return json(res, e.status, { error: e.message });
   }
-  const clipLength = body.clipLength ?? 20;
+  const clipLength = body.clipLength ?? 20; const clipMin = body.clipMin ?? Math.min(86400, Math.max(6, Math.round(clipLength * 0.75))); const clipMax = body.clipMax ?? Math.min(86400, Math.max(8, Math.round(clipLength * 1.25)));
+  if (!Number.isFinite(clipMin) || !Number.isFinite(clipMax) || clipMin < 1 || clipMax > 86400 || clipMin > clipMax) return json(res, 400, { error: 'Неверный диапазон длины клипа' });
   const count = body.count ?? 5;
   const focus = body.focus ?? 'balanced';
   if (!Number.isFinite(clipLength) || clipLength < 1 || clipLength > 86400) {
@@ -342,7 +343,7 @@ async function handleAnalyze(req, res, job) {
 
   runAsync(async () => {
     try {
-      const analysis = await analyzeVideo(jobDirOf(job), srcPath, { clipLength, count, focus }, (p) => {
+      const analysis = await analyzeVideo(jobDirOf(job), srcPath, { clipLength, clipMin, clipMax, count, focus }, (p) => {
         job.progress = { percent: p.percent, step: p.step, message: p.message };
       });
       analysis.runId = crypto.randomUUID();
@@ -448,7 +449,7 @@ async function handleExport(req, res, job) {
   }
   job.reserveBytes = requireCapacity({ reserve: 2 * MAX_EXPORT_BYTES + 128 * 1024 ** 2 });
   for (const [id, exp] of Object.entries(job.exports)) if (exp.status === 'error') delete job.exports[id];
-  const format = ['original', 'vertical', 'square'].includes(body.format) ? body.format : 'original';
+  const format = ['original', 'vertical', 'square', 'camera'].includes(body.format) ? body.format : 'original';
   const quality = ['fast', 'balanced', 'best'].includes(body.quality) ? body.quality : 'balanced';
 
   const exportId = crypto.randomBytes(4).toString('hex');
@@ -468,7 +469,7 @@ async function handleExport(req, res, job) {
         path.join(jobDirOf(job), job.srcName),
         job.meta,
         clean,
-        { format, quality, outputDir },
+        { format, quality, outputDir, camera: body.camera },
         (p) => { exp.progress = { done: p.done, total: p.total, message: p.message }; },
       );
       const zipName = 'best-moments.zip';

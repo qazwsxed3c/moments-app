@@ -45,7 +45,7 @@ export function Home({ onFile, onUrl, onDemo, pending, projects, onOpen, onRemov
       <input id="url-input" type="url" aria-label="Ссылка на видео" placeholder="https://… ссылка на видео из интернета" autoComplete="off" spellCheck={false} value={url} onChange={(e) => setUrl(e.target.value)} />
       <button id="btn-url" type="submit" className="btn btn-ghost" disabled={!url.trim() || pending}>По ссылке</button>
     </form>
-    <p className="dz-sub url-note">Поддерживаются прямые публичные ссылки на видеофайлы. Если ссылка ведёт на страницу, загрузите сам файл.</p>
+    <p className="dz-sub url-note">Поддерживаются видео YouTube, записи и клипы Twitch, а также прямые публичные ссылки на видеофайлы.</p>
     <button id="btn-demo" type="button" className="btn btn-primary btn-lg" disabled={pending} onClick={onDemo}>{pending ? 'Создаём демо…' : 'Демо-видео'}</button>
     {!!projects.length && <section className="card recent-projects" aria-label="Сохранённые проекты"><h2>Сохранённые проекты</h2>
       <ul>{projects.map((p) => <li key={p.jobId}>
@@ -200,8 +200,8 @@ export function Candidates({ list, busy, analyzed, onManual, sectionRef, ...prop
 
 export function Settings({ value, onChange, onAnalyze, progress }) {
   return <aside className="ws-side"><section className="card settings-card"><h3>Настройки поиска</h3>
-    <label className="field">Длина клипа, сек<input id="sel-clip-length" type="number" min="1" max="86400" step="1" inputMode="numeric"
-      value={value.clipLength} onChange={(e) => onChange({ clipLength: e.target.value })} /></label>
+    <label className="field">Длина клипа, сек: от<input type="number" min="1" max="86400" step="1" inputMode="numeric" value={value.clipMin} onChange={(e) => onChange({ clipMin: e.target.value })} /></label>
+    <label className="field">Длина клипа, сек: до<input type="number" min="1" max="86400" step="1" inputMode="numeric" value={value.clipMax} onChange={(e) => onChange({ clipMax: e.target.value })} /></label>
     <label className="field">Количество (до 8)<select value={value.count} onChange={(e) => onChange({ count: Number(e.target.value) })}>
       {Array.from({ length: 8 }, (_, i) => <option key={i + 1}>{i + 1}</option>)}</select></label>
     <label className="field">Акцент<select value={value.focus} onChange={(e) => onChange({ focus: e.target.value })}>
@@ -223,12 +223,19 @@ export function Export({ selected, options, onChange, status, history, busy, onS
     <span className="export-summary">Выбрано {selected.length} · суммарно {time(selected.reduce((n, c) => n + c.end - c.start, 0))}</span></div>
     <div className="export-settings">
       <label className="field">Формат<select id="sel-format" value={options.format} onChange={(e) => onChange({ format: e.target.value })}>
-        <option value="original">Оригинал</option><option value="vertical">Вертикаль 9:16</option><option value="square">Квадрат 1:1</option>
+        <option value="original">Оригинал</option><option value="vertical">Вертикаль 9:16</option><option value="square">Квадрат 1:1</option><option value="camera">Камера сверху 9:16</option>
       </select></label>
       <label className="field">Качество<select value={options.quality} onChange={(e) => onChange({ quality: e.target.value })}>
         <option value="fast">Быстрее</option><option value="balanced">Сбалансированно</option><option value="best">Лучше</option>
       </select></label>
     </div>
+      {options.format === 'camera' && <div>
+        <p className="hint">Область камеры в исходном кадре, %</p>
+        <div className="export-settings">
+          {[['x', 'Слева', 1], ['y', 'Сверху', 39], ['w', 'Ширина', 22], ['h', 'Высота', 22]].map(([k, label, def]) =>
+            <label className="field" key={k}>{label}<input type="number" min={k === 'w' || k === 'h' ? 1 : 0} max="100" step="1" value={options.camera?.[k] ?? def} onChange={(e) => onChange({ camera: { ...(options.camera || {}), [k]: Number(e.target.value) } })} /></label>)}
+        </div>
+      </div>}
     <p className="hint">Клипы сохраняются с точными границами. Каждый экспорт хранится отдельно.</p>
     <button id="btn-export" className="btn btn-primary btn-lg" disabled={!selected.length || busy || status?.running} onClick={onStart}>Вырезать и скачать</button>
     {status && <div className="export-panel" ref={panelRef}>
@@ -239,6 +246,7 @@ export function Export({ selected, options, onChange, status, history, busy, onS
           <span className="file-name">{f.name || 'клип'}</span><span className="file-meta">
             {[Number.isFinite(f.duration) ? time(f.duration) : '', f.size ? mb(f.size) : ''].filter(Boolean).join(' · ')}</span>
         </a>)}
+      {status.result.files?.map((f, i) => <details key={i} style={{margin:'8px 0'}}><summary>Предпросмотр: {f.name || 'Клип'}</summary><video controls preload="none" src={localDownload(f.url)} style={{display:'block', width:'100%', maxWidth:360, maxHeight:480, background:'#000', marginTop:8}} /></details>)}
       </div><div className="export-actions">
         {status.result.zip && <a className="btn btn-primary" href={localDownload(status.result.zip.url)} download={status.result.zip.name}>
           Скачать ZIP{status.result.zip.size ? ' (' + mb(status.result.zip.size) + ')' : ''}</a>}

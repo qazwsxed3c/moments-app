@@ -4,8 +4,8 @@ import { api, jobPath, poll, upload } from './api.js';
 import { clamp, time, Home, UploadScreen, Header, Timeline, Settings, Candidates, Export, Manual } from './view.jsx';
 
 const preferenceKey = 'moments.settings.v1';
-const defaults = { clipLength: 15, count: 3, focus: 'balanced' };
-const exportDefaults = { format: 'original', quality: 'fast' };
+const defaults = { clipLength: 15, clipMin: 11, clipMax: 19, count: 3, focus: 'balanced' };
+const exportDefaults = { format: 'camera', quality: 'fast', camera: { x: 1, y: 39, w: 22, h: 22 } };
 const activeProjectKey = 'moments.active.v1';
 const projectKey = (id) => 'moments.project.v1.' + id;
 const getLocal = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -26,6 +26,7 @@ function loadSettings() {
     const s = JSON.parse(localStorage.getItem(preferenceKey)) || {};
     return {
       clipLength: Number(s.clipLength) >= 1 && Number(s.clipLength) <= 86400 ? s.clipLength : defaults.clipLength,
+      clipMin: s.clipMin ?? Math.max(1, Math.round((Number(s.clipLength) || 15) * 0.75)), clipMax: s.clipMax ?? Math.min(86400, Math.round((Number(s.clipLength) || 15) * 1.25)),
       count: Number.isInteger(s.count) && s.count >= 1 && s.count <= 8 ? s.count : defaults.count,
       focus: ['balanced', 'audio', 'scenes'].includes(s.focus) ? s.focus : defaults.focus,
     };
@@ -198,7 +199,7 @@ function App() {
           onUpdate: (data) => onProgress(clamp(Math.round(Number(data.progress?.percent) || 0), 0, 99)),
         });
       }
-      if (!signal.aborted) openJob(result);
+      if (!signal.aborted) { openJob(result); if (kind !== 'file' && kind !== 'demo') runAuto(result); }
     } catch (e) {
       if (!signal.aborted) toast((kind === 'demo' ? 'Не удалось создать демо-видео: ' : 'Не удалось загрузить видео: ') + e.message, true);
     } finally {
@@ -208,16 +209,14 @@ function App() {
   }
 
   async function analyze() {
-    const clipLength = Number(settings.clipLength);
-    if (!Number.isFinite(clipLength) || clipLength < 1 || clipLength > 86400) {
-      toast('Длина клипа — число от 1 до 86400 секунд', true); return;
-    }
+    const clipMin = Number(settings.clipMin), clipMax = Number(settings.clipMax), clipLength = (clipMin + clipMax) / 2;
+    if (!Number.isFinite(clipMin) || !Number.isFinite(clipMax) || clipMin < 1 || clipMax > 86400 || clipMin > clipMax || (duration && clipMin > duration)) { toast('Укажите корректный диапазон длины клипа', true); return; }
     const signal = begin('analysis');
     if (!signal) return;
     const path = jobPath(job.jobId);
     setProgress({ percent: 0, text: 'Анализируем видео…' });
     try {
-      await api(path + '/analyze', { method: 'POST', signal, body: { ...settings, clipLength } });
+      await api(path + '/analyze', { method: 'POST', signal, body: { ...settings, clipLength, clipMin, clipMax } });
       await finishAnalysis(job.jobId, signal, candidates.filter((c) => c.manual));
     } catch (e) {
       if (!signal.aborted) {
@@ -247,6 +246,25 @@ function App() {
     setActiveId(found[0]?.id ?? manualClips[0]?.id ?? null);
     toast(found.length ? `Найдено моментов: ${found.length}` : 'Ярких моментов не найдено — добавьте свой вручную');
     candidatesSection.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return found;
+  }
+
+  async function runAuto(jobData) {
+    const clipMin = Number(settings.clipMin), clipMax = Math.min(180, Number(settings.clipMax)), clipLength = (clipMin + clipMax) / 2;
+    if (!Number.isFinite(clipMin) || !Number.isFinite(clipMax) || clipMin < 1 || clipMax > 86400 || clipMin > clipMax) { toast('Укажите корректный диапазон длины клипа', true); return; }
+    const signal = begin('analysis');
+    if (!signal) return;
+    setProgress({ percent: 0, text: 'Анализируем видео…' });
+    try {
+      await api(jobPath(jobData.jobId) + '/analyze', { method: 'POST', signal, body: { ...settings, count: 8, clipLength, clipMin, clipMax } });
+      const found = await finishAnalysis(jobData.jobId, signal, []);
+      if (found?.length && !signal.aborted) await exportClips(jobData.jobId, found);
+    } catch (e) {
+      if (!signal.aborted) toast('Не удалось автоматически создать клипы: ' + e.message, true);
+    } finally {
+      if (!signal.aborted) setProgress(null);
+      finish('analysis', signal);
+    }
   }
 
   function resumeAnalysis(id, manualClips) {
@@ -325,20 +343,23 @@ function App() {
     }));
   }
 
-  async function exportClips() {
-    if (!selected.length) return;
-    if (selected.length > 20) { toast('Выберите не больше 20 клипов за один экспорт', true); return; }
+  async function exportClips(autoId, autoSelected) {
+    const exportJobId = typeof autoId === 'string' ? autoId : job.jobId, exportSelection = Array.isArray(autoSelected) ? autoSelected : selected;
+
+    if (!exportSelection.length) return;
+    if (exportSelection.length > 20) { toast('Выберите не больше 20 клипов за один экспорт', true); return; }
+
     const signal = begin('export');
     if (!signal) return;
-    const path = jobPath(job.jobId) + '/export';
+    const path = jobPath(exportJobId) + '/export';
     setOutput({ running: true, percent: 0, text: 'Отправляем на экспорт…' });
     try {
       const { exportId } = await api(path, { method: 'POST', signal, body: {
-        clips: selected.map((c, i) => ({ start: c.start, end: c.end, title: c.title.trim() || 'Момент ' + (i + 1) })),
-        format: outputOptions.format, quality: outputOptions.quality,
+        clips: exportSelection.map((c, i) => ({ start: c.start, end: c.end, title: c.title.trim() || 'Момент ' + (i + 1) })),
+        format: outputOptions.format, quality: outputOptions.quality, camera: outputOptions.camera,
 
       } });
-      await finishExport(job.jobId, exportId, signal);
+      await finishExport(exportJobId, exportId, signal);
     } catch (e) {
       if (!signal.aborted) {
         if (e.status === 404) reset();
